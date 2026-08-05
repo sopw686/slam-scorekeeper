@@ -5,6 +5,7 @@ import { RoundControl } from './components/RoundControl'
 import { JudgeEntry } from './components/JudgeEntry'
 import { RoundResults } from './components/RoundResults'
 import { AudienceDisplay } from './components/AudienceDisplay'
+import { FloatingTimer } from './components/FloatingTimer'
 
 type View = 'setup' | 'round' | 'judges' | 'results' | 'audience'
 
@@ -73,6 +74,7 @@ export default function App() {
         {view === 'judges' && <JudgeEntry />}
         {view === 'results' && <RoundResults />}
       </main>
+      {view !== 'round' && <FloatingTimer />}
     </div>
   )
 }

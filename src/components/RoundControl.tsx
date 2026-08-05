@@ -1,6 +1,6 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useState } from 'react'
 import { useStore, uid } from '../store'
-import { fmtClock, timePenalty, computeBreakdown, fmtScore } from '../engine'
+import { fmtClock, timePenalty, timerElapsed, computeBreakdown, fmtScore } from '../engine'
 import { Breakdown } from './Breakdown'
 
 export function RoundControl({ goToJudges }: { goToJudges: () => void }) {
@@ -37,41 +37,45 @@ function RoundPicker() {
   )
 }
 
+/** re-renders on an interval while the store timer is running */
+export function useTimerNow(running: boolean): number {
+  const [now, setNow] = useState(() => Date.now())
+  useEffect(() => {
+    if (!running) return
+    const t = setInterval(() => setNow(Date.now()), 200)
+    return () => clearInterval(t)
+  }, [running])
+  return running ? now : Date.now()
+}
+
 function RoundControlInner({ goToJudges }: { goToJudges: () => void }) {
   const { state, dispatch } = useStore()
   const round = state.rounds.find((r) => r.id === state.activeRoundId)!
-  const { config } = state
-
-  const [running, setRunning] = useState(false)
-  const [elapsed, setElapsed] = useState(0)
-  const startRef = useRef<number | null>(null)
+  const { config, timer } = state
+  const team = config.mode === 'team'
 
   const currentId = round.readingOrder[round.currentIndex]
   const current = currentId ? round.performances[currentId] : undefined
   const poet = state.participants.find((p) => p.id === currentId)
 
-  useEffect(() => {
-    if (!running) return
-    const t = setInterval(() => {
-      if (startRef.current !== null) {
-        setElapsed((Date.now() - startRef.current) / 1000)
-      }
-    }, 200)
-    return () => clearInterval(t)
-  }, [running])
+  const timerIsCurrent = timer.roundId === round.id && timer.participantId === currentId
+  const running = timerIsCurrent && timer.startedAt !== null
+  const now = useTimerNow(running)
 
   if (!currentId || !current) {
     return (
       <div>
         <RoundHeader />
-        <div className="empty">This round has no poets in its reading order.</div>
+        <div className="empty">This round has no {team ? 'teams' : 'poets'} in its reading order.</div>
       </div>
     )
   }
 
-  const shownElapsed = current.status === 'scored' || current.status === 'scoring'
-    ? (current.elapsedSec ?? 0)
-    : elapsed
+  const liveElapsed = timerIsCurrent ? timerElapsed(timer, now) : 0
+  const shownElapsed =
+    timerIsCurrent && (running || timer.accumulatedSec > 0)
+      ? liveElapsed
+      : (current.elapsedSec ?? 0)
   const penalty = timePenalty(shownElapsed, config.timeRules)
   const overLimit = shownElapsed > config.timeRules.limitSec
   const inGrace =
@@ -79,18 +83,14 @@ function RoundControlInner({ goToJudges }: { goToJudges: () => void }) {
   const hardStop =
     config.timeRules.hardStopSec !== null && shownElapsed >= config.timeRules.hardStopSec
 
-  const startTimer = () => {
-    startRef.current = Date.now()
-    setElapsed(0)
-    setRunning(true)
-    dispatch({ type: 'set-perf-status', roundId: round.id, participantId: currentId, status: 'performing' })
-  }
-
-  const stopTimer = () => {
-    setRunning(false)
-    const finalElapsed = startRef.current !== null ? (Date.now() - startRef.current) / 1000 : elapsed
-    dispatch({ type: 'set-elapsed', roundId: round.id, participantId: currentId, elapsedSec: Math.round(finalElapsed) })
-    dispatch({ type: 'set-perf-status', roundId: round.id, participantId: currentId, status: 'scoring' })
+  const saveTime = () => {
+    const sec = Math.round(timerElapsed(timer, Date.now()))
+    dispatch({ type: 'timer-stop', at: Date.now() })
+    dispatch({ type: 'set-elapsed', roundId: round.id, participantId: currentId, elapsedSec: sec })
+    if (current.status === 'performing' || current.status === 'pending') {
+      dispatch({ type: 'set-perf-status', roundId: round.id, participantId: currentId, status: 'scoring' })
+    }
+    dispatch({ type: 'timer-reset' })
   }
 
   const scoresIn = Object.keys(current.scores).length
@@ -100,11 +100,16 @@ function RoundControlInner({ goToJudges }: { goToJudges: () => void }) {
   const advance = (dir: 1 | -1) => {
     const next = round.currentIndex + dir
     if (next >= 0 && next < round.readingOrder.length) {
-      setRunning(false)
-      setElapsed(0)
-      startRef.current = null
+      dispatch({ type: 'timer-reset' })
       dispatch({ type: 'set-current', roundId: round.id, index: next })
     }
+  }
+
+  const move = (from: number, to: number) => {
+    if (to < 0 || to >= round.readingOrder.length) return
+    const order = [...round.readingOrder]
+    ;[order[from], order[to]] = [order[to], order[from]]
+    dispatch({ type: 'update-round', roundId: round.id, patch: { readingOrder: order } })
   }
 
   const allScored = round.readingOrder.every((pid) => {
@@ -119,8 +124,9 @@ function RoundControlInner({ goToJudges }: { goToJudges: () => void }) {
       {round.status === 'setup' && (
         <div className="card spread">
           <p style={{ margin: 0 }}>
-            Reading order is set. An unscored sacrificial poet can perform before you start — just
-            don&rsquo;t start the timer for them here.
+            Reading order is set (reorder it below any time). An unscored sacrificial{' '}
+            {team ? 'piece' : 'poet'} can perform before you start — just don&rsquo;t start the
+            timer for them here.
           </p>
           <button className="btn" onClick={() => dispatch({ type: 'start-round', roundId: round.id })}>
             Go live
@@ -145,20 +151,33 @@ function RoundControlInner({ goToJudges }: { goToJudges: () => void }) {
             <div className="timer-status">
               limit {fmtClock(config.timeRules.limitSec)} · grace{' '}
               {config.timeRules.graceSec}s
+              {current.elapsedSec !== null && !running && (
+                <span> · saved {fmtClock(current.elapsedSec)}</span>
+              )}
               {penalty > 0 && (
                 <span className="over"> · time penalty −{penalty.toFixed(1)}</span>
               )}
               {hardStop && <span className="over"> · HARD STOP</span>}
             </div>
             <div className="row" style={{ justifyContent: 'center', marginTop: '1rem' }}>
-              {!running && current.status !== 'scored' && (
-                <button className="btn" onClick={startTimer}>
-                  {current.elapsedSec !== null ? 'Restart timer' : 'Start timer'}
+              {!running && (
+                <button
+                  className="btn"
+                  onClick={() =>
+                    dispatch({ type: 'timer-start', roundId: round.id, participantId: currentId, at: Date.now() })
+                  }
+                >
+                  {timerIsCurrent && timer.accumulatedSec > 0 ? 'Resume timer' : 'Start timer'}
                 </button>
               )}
               {running && (
-                <button className="btn danger" onClick={stopTimer}>
+                <button className="btn danger" onClick={() => dispatch({ type: 'timer-stop', at: Date.now() })}>
                   Stop timer
+                </button>
+              )}
+              {timerIsCurrent && (running || timer.accumulatedSec > 0) && (
+                <button className="btn" onClick={saveTime}>
+                  Save time
                 </button>
               )}
               {!running && current.status !== 'scored' && (
@@ -219,7 +238,7 @@ function RoundControlInner({ goToJudges }: { goToJudges: () => void }) {
 
           <div className="spread" style={{ marginTop: '0.5rem' }}>
             <button className="btn ghost" disabled={round.currentIndex === 0} onClick={() => advance(-1)}>
-              ← Previous poet
+              ← Previous {team ? 'team' : 'poet'}
             </button>
             {allScored && round.status === 'live' ? (
               <button className="btn" onClick={() => dispatch({ type: 'close-round', roundId: round.id })}>
@@ -231,7 +250,7 @@ function RoundControlInner({ goToJudges }: { goToJudges: () => void }) {
                 disabled={round.currentIndex >= round.readingOrder.length - 1}
                 onClick={() => advance(1)}
               >
-                Next poet →
+                Next {team ? 'team' : 'poet'} →
               </button>
             )}
           </div>
@@ -240,6 +259,9 @@ function RoundControlInner({ goToJudges }: { goToJudges: () => void }) {
 
       <div className="card" style={{ marginTop: '1.2rem' }}>
         <h3>Reading order</h3>
+        <p className="hint" style={{ marginBottom: '0.4rem' }}>
+          Use ↑↓ to reorder — scores stay with the {team ? 'team' : 'poet'}.
+        </p>
         <ul className="roster">
           {round.readingOrder.map((pid, i) => {
             const p = state.participants.find((x) => x.id === pid)
@@ -257,6 +279,20 @@ function RoundControlInner({ goToJudges }: { goToJudges: () => void }) {
                 {perf.status === 'no-show' && <span className="pill rose">no-show</span>}
                 {perf.status === 'scored' && (
                   <span className="pill mint">{fmtScore(b.final)}</span>
+                )}
+                {round.status !== 'closed' && (
+                  <span className="row" style={{ gap: '0.25rem' }}>
+                    <button className="btn ghost small" disabled={i === 0} onClick={() => move(i, i - 1)}>
+                      ↑
+                    </button>
+                    <button
+                      className="btn ghost small"
+                      disabled={i === round.readingOrder.length - 1}
+                      onClick={() => move(i, i + 1)}
+                    >
+                      ↓
+                    </button>
+                  </span>
                 )}
                 {round.status === 'live' && i !== round.currentIndex && (
                   <button
@@ -282,7 +318,10 @@ function RoundHeader() {
     <div className="spread" style={{ marginBottom: '1.2rem' }}>
       <div>
         <span className="kicker">Round control</span>
-        <h2>{round.name}</h2>
+        <h2>
+          {round.name}
+          {round.isTiebreaker && <span className="pill amber" style={{ marginLeft: '0.6rem' }}>tie-breaker</span>}
+        </h2>
       </div>
       <div className="row">
         <select
@@ -309,85 +348,76 @@ function ViolationPanel({ roundId, participantId }: { roundId: string; participa
   const { config } = state
   const round = state.rounds.find((r) => r.id === roundId)!
   const perf = round.performances[participantId]
-  const manualTypes = config.violationTypes
-  const [typeId, setTypeId] = useState(manualTypes[0]?.id ?? '')
-  const [intentional, setIntentional] = useState(false)
   const [appliedBy, setAppliedBy] = useState('Host')
+
+  const toggleType = (typeId: string, on: boolean) => {
+    if (on) {
+      dispatch({
+        type: 'add-violation',
+        roundId,
+        participantId,
+        violation: { id: uid('applied'), typeId, intentional: false, appliedBy: appliedBy.trim() || 'Host' },
+      })
+    } else {
+      for (const v of perf.violations.filter((x) => x.typeId === typeId)) {
+        dispatch({ type: 'remove-violation', roundId, participantId, violationId: v.id })
+      }
+    }
+  }
+
+  const setIntentional = (violationId: string, intentional: boolean) => {
+    const v = perf.violations.find((x) => x.id === violationId)
+    if (!v) return
+    dispatch({ type: 'remove-violation', roundId, participantId, violationId })
+    dispatch({ type: 'add-violation', roundId, participantId, violation: { ...v, intentional } })
+  }
 
   return (
     <div className="card">
       <h3>Violations</h3>
       <p className="hint" style={{ marginBottom: '0.6rem' }}>
-        Time penalties are automatic. Log prop or custom violations here — every entry records who
-        applied it.
+        Time penalties are automatic. Check each violation that applies to this performance — every
+        entry records who applied it.
       </p>
-      <div className="row" style={{ marginBottom: '0.6rem' }}>
-        <select value={typeId} onChange={(e) => setTypeId(e.target.value)} style={{ flex: 1, minWidth: '8rem' }}>
-          {manualTypes.map((v) => (
-            <option key={v.id} value={v.id}>
-              {v.label} (−{v.deduction})
-            </option>
-          ))}
-        </select>
+      <div className="violation-checks">
+        {config.violationTypes.map((t) => {
+          const applied = perf.violations.filter((v) => v.typeId === t.id)
+          const on = applied.length > 0
+          return (
+            <div key={t.id} className="violation-check-row">
+              <label className="check" style={{ marginBottom: 0 }}>
+                <input type="checkbox" checked={on} onChange={(e) => toggleType(t.id, e.target.checked)} />
+                {t.label} <span className="ded-tag">−{t.deduction.toFixed(1)}</span>
+              </label>
+              {on &&
+                applied.map((v) => (
+                  <span key={v.id} className="row" style={{ gap: '0.5rem', paddingLeft: '1.6rem' }}>
+                    {(t.intentionalDeduction !== undefined || t.retroactive) && (
+                      <label className="check" style={{ marginBottom: 0, fontSize: '0.8rem' }}>
+                        <input
+                          type="checkbox"
+                          checked={v.intentional}
+                          onChange={(e) => setIntentional(v.id, e.target.checked)}
+                        />
+                        intentional{t.retroactive ? ' (rescores to lowest − 2)' : ''}
+                      </label>
+                    )}
+                    <span className="who">by {v.appliedBy}</span>
+                  </span>
+                ))}
+            </div>
+          )
+        })}
+      </div>
+      <label className="field" style={{ marginTop: '0.7rem', marginBottom: 0 }}>
+        <span className="lbl">Applied by</span>
         <input
           type="text"
           value={appliedBy}
           onChange={(e) => setAppliedBy(e.target.value)}
-          style={{ width: '7rem' }}
-          title="Applied by"
+          style={{ width: '9rem' }}
         />
-      </div>
-      <label className="check">
-        <input
-          type="checkbox"
-          checked={intentional}
-          onChange={(e) => setIntentional(e.target.checked)}
-        />
-        Intentional (harsher penalty)
       </label>
-      <button
-        className="btn danger small"
-        disabled={!typeId}
-        onClick={() =>
-          dispatch({
-            type: 'add-violation',
-            roundId,
-            participantId,
-            violation: {
-              id: uid('applied'),
-              typeId,
-              intentional,
-              appliedBy: appliedBy.trim() || 'Host',
-            },
-          })
-        }
-      >
-        Log violation
-      </button>
-      {perf.violations.length > 0 && (
-        <ul className="violation-log">
-          {perf.violations.map((v) => {
-            const t = config.violationTypes.find((x) => x.id === v.typeId)
-            return (
-              <li key={v.id}>
-                <span>
-                  {t?.label ?? v.typeId}
-                  {v.intentional ? ' · intentional' : ''}{' '}
-                  <span className="who">by {v.appliedBy}</span>
-                </span>
-                <button
-                  className="btn ghost small"
-                  onClick={() =>
-                    dispatch({ type: 'remove-violation', roundId, participantId, violationId: v.id })
-                  }
-                >
-                  Undo
-                </button>
-              </li>
-            )
-          })}
-        </ul>
-      )}
     </div>
   )
 }
