@@ -1,5 +1,5 @@
 import { useStore } from '../store'
-import { rankRound, computeBreakdown, fmtScore } from '../engine'
+import { rankRound, cumulativeStandings, computeBreakdown, fmtScore } from '../engine'
 
 /**
  * Projector view. Open in a second window (it follows the host window live via
@@ -21,6 +21,33 @@ export function AudienceDisplay({ onClose }: { onClose?: () => void }) {
   }
 
   if (round.status === 'closed') {
+    const team = state.config.mode === 'team'
+    if (team) {
+      const standings = cumulativeStandings(state.rounds, state.config)
+      return (
+        <div className="audience">
+          {onClose && <CloseBtn onClose={onClose} />}
+          <span className="kicker">
+            {state.config.name} · after {round.name} · Team standings
+          </span>
+          <table className="results" style={{ marginTop: '1.5rem' }}>
+            <tbody>
+              {standings.map((s) => {
+                const poet = state.participants.find((p) => p.id === s.participantId)
+                return (
+                  <tr key={s.participantId} className={s.rank === 1 ? 'advancing' : ''}>
+                    <td className="mono">{s.rank}</td>
+                    <td style={{ textAlign: 'left' }}>{poet?.name ?? '?'}</td>
+                    <td className="mono">{s.total.toFixed(1)}</td>
+                    <td>{s.tiedForFirst ? 'tied for 1st' : ''}</td>
+                  </tr>
+                )
+              })}
+            </tbody>
+          </table>
+        </div>
+      )
+    }
     const ranked = rankRound(round, state.config)
     return (
       <div className="audience">
@@ -37,7 +64,7 @@ export function AudienceDisplay({ onClose }: { onClose?: () => void }) {
                   <td className="mono">{e.final === null ? '—' : e.rank}</td>
                   <td style={{ textAlign: 'left' }}>{poet?.name ?? '?'}</td>
                   <td className="mono">{fmtScore(e.final)}</td>
-                  <td>{e.advancing ? '→ advances' : ''}</td>
+                  <td>{round.isTiebreaker ? (e.rank === 1 ? 'wins tie-break' : '') : e.advancing ? '→ advances' : ''}</td>
                 </tr>
               )
             })}
