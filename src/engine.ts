@@ -21,20 +21,22 @@ export interface DropResult {
   dropped: boolean
 }
 
-/** Order-independent: sorts a copy, drops one high and one low when the panel is large enough. */
-export function dropHighLow(
+/** Order-independent: sorts a copy, drops one high and/or one low when the panel is large enough. */
+export function dropScores(
   scores: number[],
-  enabled: boolean,
+  dropHigh: boolean,
+  dropLow: boolean,
   minJudgesToDrop: number,
 ): DropResult {
   const sorted = [...scores].sort((a, b) => a - b)
-  if (!enabled || sorted.length < minJudgesToDrop) {
+  if ((!dropHigh && !dropLow) || sorted.length < minJudgesToDrop) {
     return { kept: sorted, droppedHigh: null, droppedLow: null, dropped: false }
   }
+  const kept = sorted.slice(dropLow ? 1 : 0, dropHigh ? sorted.length - 1 : sorted.length)
   return {
-    kept: sorted.slice(1, -1),
-    droppedHigh: sorted[sorted.length - 1],
-    droppedLow: sorted[0],
+    kept,
+    droppedHigh: dropHigh ? sorted[sorted.length - 1] : null,
+    droppedLow: dropLow ? sorted[0] : null,
     dropped: true,
   }
 }
@@ -77,7 +79,7 @@ export interface ScoreBreakdown {
 export function computeBreakdown(perf: Performance, config: EventConfig): ScoreBreakdown {
   const rawScores = Object.values(perf.scores)
   const rawSum = round1(rawScores.reduce((a, b) => a + b, 0))
-  const drop = dropHighLow(rawScores, config.dropHighLow, config.minJudgesToDrop)
+  const drop = dropScores(rawScores, config.dropHigh, config.dropLow, config.minJudgesToDrop)
   const keptSum = round1(drop.kept.reduce((a, b) => a + b, 0))
   const timeDeduction = timePenalty(perf.elapsedSec, config.timeRules)
   const lines = violationLines(perf.violations, config.violationTypes)
@@ -177,6 +179,48 @@ export function rankRound(round: Round, config: EventConfig): RankedEntry[] {
   return ranked
 }
 
+export interface CumulativeEntry {
+  participantId: string
+  /** roundId -> final for that round (undefined if not in the round) */
+  perRound: Record<string, number | null>
+  total: number
+  rank: number
+  tiedForFirst: boolean
+}
+
+/**
+ * Team-mode standings: sums each participant's final across every
+ * non-tiebreaker round. Tie-breaker rounds settle placement but never
+ * add to the cumulative score.
+ */
+export function cumulativeStandings(rounds: Round[], config: EventConfig): CumulativeEntry[] {
+  const scoring = rounds.filter((r) => !r.isTiebreaker)
+  const ids = new Set<string>()
+  for (const r of scoring) r.readingOrder.forEach((pid) => ids.add(pid))
+
+  const entries = [...ids].map((pid) => {
+    const perRound: Record<string, number | null> = {}
+    let total = 0
+    for (const r of scoring) {
+      if (!r.readingOrder.includes(pid)) continue
+      const ranked = rankRound(r, config)
+      const e = ranked.find((x) => x.participantId === pid)
+      perRound[r.id] = e?.final ?? null
+      total += e?.final ?? 0
+    }
+    return { participantId: pid, perRound, total: round1(total), rank: 0, tiedForFirst: false }
+  })
+
+  entries.sort((a, b) => b.total - a.total)
+  entries.forEach((e, i) => {
+    e.rank = i > 0 && entries[i - 1].total === e.total ? entries[i - 1].rank : i + 1
+  })
+  const top = entries[0]?.total
+  const firsts = entries.filter((e) => e.total === top)
+  if (firsts.length > 1) firsts.forEach((e) => (e.tiedForFirst = true))
+  return entries
+}
+
 export function round1(n: number): number {
   return Math.round(n * 10) / 10
 }
@@ -188,4 +232,21 @@ export function fmtScore(n: number | null): string {
 export function fmtClock(sec: number): string {
   const s = Math.max(0, Math.floor(sec))
   return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`
+}
+
+/** accepts "3:13", "193", or "193.5" — returns whole seconds, or null if unparseable */
+export function parseClock(input: string): number | null {
+  const t = input.trim()
+  if (!t) return null
+  const m = t.match(/^(\d+):([0-5]?\d(?:\.\d+)?)$/)
+  if (m) return Math.round(Number(m[1]) * 60 + Number(m[2]))
+  const n = Number(t)
+  return Number.isFinite(n) && n >= 0 ? Math.round(n) : null
+}
+
+export function timerElapsed(
+  timer: { startedAt: number | null; accumulatedSec: number },
+  now: number,
+): number {
+  return timer.accumulatedSec + (timer.startedAt !== null ? (now - timer.startedAt) / 1000 : 0)
 }

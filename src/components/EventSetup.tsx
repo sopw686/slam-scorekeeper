@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { useStore, uid } from '../store'
-import type { ViolationType } from '../types'
+import { fmtClock } from '../engine'
+import type { EventMode, ViolationType } from '../types'
 
 function shuffle<T>(arr: T[]): T[] {
   const a = [...arr]
@@ -11,11 +12,22 @@ function shuffle<T>(arr: T[]): T[] {
   return a
 }
 
+/** NorthBeast 4x4 rotations: every team performs once per rotation */
+const TEAM_ROTATIONS: { name: string; order: number[] }[] = [
+  { name: 'Rotation 1 · ABCD', order: [0, 1, 2, 3] },
+  { name: 'Rotation 2 · CADB', order: [2, 0, 3, 1] },
+  { name: 'Rotation 3 · DCBA', order: [3, 2, 1, 0] },
+  { name: 'Rotation 4 · BADC', order: [1, 0, 3, 2] },
+]
+
 export function EventSetup() {
   const { state, dispatch } = useStore()
   const { config, participants, rounds } = state
+  const team = config.mode === 'team'
+  const noun = team ? 'team' : 'poet'
   const [newPoet, setNewPoet] = useState('')
   const [newRoundName, setNewRoundName] = useState(`Round ${rounds.length + 1}`)
+  const [newAdvance, setNewAdvance] = useState<number | null>(null)
   const [newViolation, setNewViolation] = useState({ label: '', deduction: 1 })
 
   const setConfig = (patch: Partial<typeof config>) =>
@@ -30,15 +42,30 @@ export function EventSetup() {
     setNewPoet('')
   }
 
+  const defaultAdvance = (n: number) => (team ? n : Math.max(1, Math.ceil(n / 2)))
+
   const addRound = (order: 'roster' | 'random') => {
     const ids = participants.map((p) => p.id)
     dispatch({
       type: 'add-round',
       name: newRoundName.trim() || `Round ${rounds.length + 1}`,
       participantIds: order === 'random' ? shuffle(ids) : ids,
-      advanceCount: Math.max(1, Math.ceil(ids.length / 2)),
+      advanceCount: Math.min(ids.length, newAdvance ?? defaultAdvance(ids.length)),
     })
     setNewRoundName(`Round ${rounds.length + 2}`)
+    setNewAdvance(null)
+  }
+
+  const addRotations = () => {
+    const ids = shuffle(participants.map((p) => p.id))
+    for (const rot of TEAM_ROTATIONS) {
+      dispatch({
+        type: 'add-round',
+        name: rot.name,
+        participantIds: rot.order.map((i) => ids[i]),
+        advanceCount: ids.length,
+      })
+    }
   }
 
   const updateViolation = (id: string, patch: Partial<ViolationType>) =>
@@ -58,14 +85,40 @@ export function EventSetup() {
     setNewViolation({ label: '', deduction: 1 })
   }
 
+  const t = config.timeRules
+  const exampleOneStep = fmtClock(t.limitSec + t.graceSec + Math.min(3, t.stepSec))
+  const exampleTwoStep = fmtClock(t.limitSec + t.graceSec + t.stepSec + Math.min(9, t.stepSec))
+
   return (
     <div>
       <span className="kicker">Before the show</span>
       <h2>Event Setup</h2>
       <p className="hint">
-        Sane slam defaults — five judges, drop high &amp; low, 3:00 + 0:10 grace, −0.5 per 10
+        NorthBeast-style defaults — five judges, drop high &amp; low, 3:00 + 0:10 grace, −0.5 per 10
         seconds over — all overridable per event.
       </p>
+
+      <div className="card">
+        <h3>Competition format</h3>
+        <div className="row">
+          {(['individual', 'team'] as EventMode[]).map((m) => (
+            <label key={m} className="check" style={{ marginBottom: 0 }}>
+              <input
+                type="radio"
+                name="mode"
+                checked={config.mode === m}
+                onChange={() => setConfig({ mode: m })}
+              />
+              {m === 'individual' ? 'Individual slam' : 'Team slam (bout)'}
+            </label>
+          ))}
+        </div>
+        <p className="hint" style={{ margin: '0.6rem 0 0' }}>
+          {team
+            ? 'Team bout: every team performs in every rotation, finals are the summed scores across all rotations, highest cumulative total wins. Tie-breaker rounds settle placement but never add to totals.'
+            : 'Individual slam: each round is ranked on its own and the top N advance to the next round.'}
+        </p>
+      </div>
 
       <div className="grid-2">
         <div className="card">
@@ -91,10 +144,18 @@ export function EventSetup() {
           <label className="check">
             <input
               type="checkbox"
-              checked={config.dropHighLow}
-              onChange={(e) => setConfig({ dropHighLow: e.target.checked })}
+              checked={config.dropHigh}
+              onChange={(e) => setConfig({ dropHigh: e.target.checked })}
             />
-            Drop highest &amp; lowest score
+            Drop the highest score
+          </label>
+          <label className="check">
+            <input
+              type="checkbox"
+              checked={config.dropLow}
+              onChange={(e) => setConfig({ dropLow: e.target.checked })}
+            />
+            Drop the lowest score
           </label>
           <label className="field">
             <span className="lbl">Minimum judges before dropping</span>
@@ -127,26 +188,39 @@ export function EventSetup() {
             />
             If still tied at the cutoff, advance everyone tied
           </label>
+          <p className="hint" style={{ margin: '0.4rem 0 0' }}>
+            Still tied after both rules? Add a tie-breaker round from the Results tab — the tied{' '}
+            {noun}s each perform once more.
+          </p>
         </div>
 
         <div className="card">
           <h3>Time rules</h3>
+          <p className="hint" style={{ marginBottom: '0.8rem' }}>
+            A piece may run to the limit plus the whole grace period with no penalty. The first
+            second past grace starts a −{t.penaltyPerStep} deduction, and another −
+            {t.penaltyPerStep} for each further {t.stepSec}s (a partial step counts as a full one).
+            With the current settings, {exampleOneStep} loses {t.penaltyPerStep.toFixed(1)} and{' '}
+            {exampleTwoStep} loses {(t.penaltyPerStep * 2).toFixed(1)}. The hard stop is when the
+            host must cut the piece off — it adds no extra deduction. Time penalties apply
+            automatically from the saved time.
+          </p>
           <label className="field">
             <span className="lbl">Time limit (seconds)</span>
             <input
               type="number"
               min={30}
               step={10}
-              value={config.timeRules.limitSec}
+              value={t.limitSec}
               onChange={(e) => setTime({ limitSec: Number(e.target.value) || 180 })}
             />
           </label>
           <label className="field">
-            <span className="lbl">Grace period (seconds)</span>
+            <span className="lbl">Grace period (seconds) — NorthBeast: 10, finals stage 20</span>
             <input
               type="number"
               min={0}
-              value={config.timeRules.graceSec}
+              value={t.graceSec}
               onChange={(e) => setTime({ graceSec: Number(e.target.value) || 0 })}
             />
           </label>
@@ -156,7 +230,7 @@ export function EventSetup() {
               type="number"
               min={0}
               step={0.5}
-              value={config.timeRules.penaltyPerStep}
+              value={t.penaltyPerStep}
               onChange={(e) => setTime({ penaltyPerStep: Number(e.target.value) || 0 })}
             />
           </label>
@@ -165,7 +239,7 @@ export function EventSetup() {
             <input
               type="number"
               min={1}
-              value={config.timeRules.stepSec}
+              value={t.stepSec}
               onChange={(e) => setTime({ stepSec: Math.max(1, Number(e.target.value) || 10) })}
             />
           </label>
@@ -175,7 +249,7 @@ export function EventSetup() {
               type="number"
               min={0}
               step={10}
-              value={config.timeRules.hardStopSec ?? 0}
+              value={t.hardStopSec ?? 0}
               onChange={(e) => {
                 const v = Number(e.target.value) || 0
                 setTime({ hardStopSec: v > 0 ? v : null })
@@ -187,8 +261,9 @@ export function EventSetup() {
         <div className="card">
           <h3>Violation types</h3>
           <p className="hint">
-            Time penalties apply automatically from the timer. Everything below is logged by hand
-            against a specific poet.
+            Each type shows up as its own checkbox in Round Control — a prop violation is logged
+            separately from a costume violation. NorthBeast values: prop, costume, and music −1.0
+            each; skipping the provided mic −0.5. Time penalties apply automatically.
           </p>
           {config.violationTypes.map((v) => (
             <div key={v.id} className="row" style={{ marginBottom: '0.7rem' }}>
@@ -217,18 +292,17 @@ export function EventSetup() {
                   Intentional rescores to lowest − 2
                 </label>
               )}
-              {v.kind === 'custom' && (
-                <button
-                  className="btn danger small"
-                  onClick={() =>
-                    setConfig({
-                      violationTypes: config.violationTypes.filter((t) => t.id !== v.id),
-                    })
-                  }
-                >
-                  ✕
-                </button>
-              )}
+              <button
+                className="btn danger small"
+                title="Remove violation type"
+                onClick={() =>
+                  setConfig({
+                    violationTypes: config.violationTypes.filter((t2) => t2.id !== v.id),
+                  })
+                }
+              >
+                ✕
+              </button>
             </div>
           ))}
           <div className="row">
@@ -256,11 +330,14 @@ export function EventSetup() {
         </div>
 
         <div className="card">
-          <h3>Roster · {participants.length} poets</h3>
+          <h3>
+            Roster · {participants.length} {noun}
+            {participants.length === 1 ? '' : 's'}
+          </h3>
           <div className="row" style={{ marginBottom: '0.8rem' }}>
             <input
               type="text"
-              placeholder="Poet name"
+              placeholder={team ? 'Team name' : 'Poet name'}
               style={{ flex: 1 }}
               value={newPoet}
               onChange={(e) => setNewPoet(e.target.value)}
@@ -274,7 +351,14 @@ export function EventSetup() {
             {participants.map((p, i) => (
               <li key={p.id}>
                 <span className="num">{i + 1}</span>
-                <span className="name">{p.name}</span>
+                <input
+                  type="text"
+                  className="inline-edit"
+                  value={p.name}
+                  onChange={(e) =>
+                    dispatch({ type: 'rename-participant', id: p.id, name: e.target.value })
+                  }
+                />
                 <button
                   className="btn danger small"
                   onClick={() => dispatch({ type: 'remove-participant', id: p.id })}
@@ -287,9 +371,11 @@ export function EventSetup() {
         </div>
 
         <div className="card">
-          <h3>Rounds</h3>
+          <h3>{team ? 'Rotations' : 'Rounds'}</h3>
           {rounds.length === 0 && (
-            <p className="hint">No rounds yet. Add the roster first, then create a round.</p>
+            <p className="hint">
+              No {team ? 'rotations' : 'rounds'} yet. Add the roster first, then create one.
+            </p>
           )}
           <ul className="roster">
             {rounds.map((r) => (
@@ -299,10 +385,37 @@ export function EventSetup() {
                   <span className={`pill ${r.status === 'closed' ? 'dim' : r.status === 'live' ? 'amber' : 'mint'}`}>
                     {r.status}
                   </span>
+                  {r.isTiebreaker && <span className="pill amber"> tie-breaker</span>}
                 </span>
-                <span className="lbl" style={{ marginBottom: 0 }}>
-                  {r.readingOrder.length} poets · top {r.advanceCount} advance
-                </span>
+                {team ? (
+                  <span className="lbl" style={{ marginBottom: 0 }}>
+                    {r.readingOrder.length} teams
+                  </span>
+                ) : (
+                  <label className="lbl row" style={{ marginBottom: 0, gap: '0.4rem' }}>
+                    top
+                    <input
+                      type="number"
+                      min={0}
+                      max={r.readingOrder.length}
+                      value={r.advanceCount}
+                      style={{ width: '4rem' }}
+                      onChange={(e) =>
+                        dispatch({
+                          type: 'update-round',
+                          roundId: r.id,
+                          patch: {
+                            advanceCount: Math.max(
+                              0,
+                              Math.min(r.readingOrder.length, Number(e.target.value) || 0),
+                            ),
+                          },
+                        })
+                      }
+                    />
+                    of {r.readingOrder.length} advance
+                  </label>
+                )}
                 {r.status === 'setup' && (
                   <button
                     className="btn danger small"
@@ -321,6 +434,23 @@ export function EventSetup() {
               value={newRoundName}
               onChange={(e) => setNewRoundName(e.target.value)}
             />
+            {!team && (
+              <label className="lbl row" style={{ marginBottom: 0, gap: '0.4rem' }}>
+                top
+                <input
+                  type="number"
+                  min={0}
+                  max={participants.length}
+                  placeholder={String(defaultAdvance(participants.length))}
+                  value={newAdvance ?? ''}
+                  style={{ width: '4rem' }}
+                  onChange={(e) =>
+                    setNewAdvance(e.target.value === '' ? null : Math.max(0, Number(e.target.value)))
+                  }
+                />
+                advance
+              </label>
+            )}
             <button className="btn ghost" disabled={participants.length === 0} onClick={() => addRound('roster')}>
               Roster order
             </button>
@@ -328,6 +458,21 @@ export function EventSetup() {
               Random draw
             </button>
           </div>
+          {team && (
+            <div className="row" style={{ marginTop: '0.8rem' }}>
+              <button
+                className="btn"
+                disabled={participants.length !== 4}
+                title={participants.length !== 4 ? 'Needs exactly 4 teams' : undefined}
+                onClick={addRotations}
+              >
+                Add all 4 rotations (ABCD · CADB · DCBA · BADC)
+              </button>
+            </div>
+          )}
+          <p className="hint" style={{ margin: '0.6rem 0 0' }}>
+            Reading order can be reordered any time from Round Control.
+          </p>
         </div>
       </div>
 

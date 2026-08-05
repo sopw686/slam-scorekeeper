@@ -1,6 +1,13 @@
 import { describe, expect, it } from 'vitest'
-import { computeBreakdown, dropHighLow, rankRound, timePenalty } from './engine'
-import { defaultConfig } from './store'
+import {
+  computeBreakdown,
+  cumulativeStandings,
+  dropScores,
+  parseClock,
+  rankRound,
+  timePenalty,
+} from './engine'
+import { defaultConfig, migrate } from './store'
 import type { Performance, Round } from './types'
 
 const config = defaultConfig()
@@ -17,9 +24,13 @@ function perf(scores: number[], overrides: Partial<Performance> = {}): Performan
   }
 }
 
-function makeRound(perfs: Record<string, Performance>, advanceCount = 2): Round {
+function makeRound(
+  perfs: Record<string, Performance>,
+  advanceCount = 2,
+  overrides: Partial<Round> = {},
+): Round {
   return {
-    id: 'r1',
+    id: overrides.id ?? 'r1',
     name: 'Round 1',
     order: 0,
     readingOrder: Object.keys(perfs),
@@ -27,6 +38,7 @@ function makeRound(perfs: Record<string, Performance>, advanceCount = 2): Round 
     status: 'closed',
     performances: perfs,
     currentIndex: 0,
+    ...overrides,
   }
 }
 
@@ -44,22 +56,32 @@ describe('timePenalty', () => {
   })
 })
 
-describe('dropHighLow', () => {
+describe('dropScores', () => {
   it('is order-independent', () => {
-    const a = dropHighLow([9.9, 7.0, 8.5, 8.0, 9.0], true, 5)
-    const b = dropHighLow([7.0, 9.9, 9.0, 8.0, 8.5], true, 5)
+    const a = dropScores([9.9, 7.0, 8.5, 8.0, 9.0], true, true, 5)
+    const b = dropScores([7.0, 9.9, 9.0, 8.0, 8.5], true, true, 5)
     expect(a.kept).toEqual(b.kept)
     expect(a.droppedHigh).toBe(9.9)
     expect(a.droppedLow).toBe(7.0)
   })
   it('drops nothing below the minimum panel size', () => {
-    const r = dropHighLow([8, 9, 7], true, 5)
+    const r = dropScores([8, 9, 7], true, true, 5)
     expect(r.dropped).toBe(false)
     expect(r.kept).toHaveLength(3)
   })
   it('drops only one of each even with duplicates', () => {
-    const r = dropHighLow([10, 10, 8, 6, 6], true, 5)
+    const r = dropScores([10, 10, 8, 6, 6], true, true, 5)
     expect(r.kept).toEqual([6, 8, 10])
+  })
+  it('can drop only the high or only the low', () => {
+    const highOnly = dropScores([9, 7, 8, 8.5, 6], true, false, 5)
+    expect(highOnly.kept).toEqual([6, 7, 8, 8.5])
+    expect(highOnly.droppedHigh).toBe(9)
+    expect(highOnly.droppedLow).toBeNull()
+    const lowOnly = dropScores([9, 7, 8, 8.5, 6], false, true, 5)
+    expect(lowOnly.kept).toEqual([7, 8, 8.5, 9])
+    expect(lowOnly.droppedLow).toBe(6)
+    expect(lowOnly.droppedHigh).toBeNull()
   })
 })
 
@@ -74,18 +96,44 @@ describe('computeBreakdown', () => {
     expect(b.timeDeduction).toBe(1.0)
     expect(b.final).toBe(23.0)
   })
-  it('applies prop violation deductions, intentional harsher', () => {
+  it('applies violation deductions per type (NorthBeast values)', () => {
     const base = perf([8, 8, 8, 8, 8])
-    const flat = computeBreakdown(
+    const propped = computeBreakdown(
       { ...base, violations: [{ id: 'v', typeId: 'prop', intentional: false, appliedBy: 'Host' }] },
       config,
     )
-    expect(flat.final).toBe(22.0)
-    const intent = computeBreakdown(
-      { ...base, violations: [{ id: 'v', typeId: 'prop', intentional: true, appliedBy: 'Host' }] },
+    expect(propped.final).toBe(23.0)
+    const noMic = computeBreakdown(
+      { ...base, violations: [{ id: 'v', typeId: 'access', intentional: false, appliedBy: 'Host' }] },
       config,
     )
-    expect(intent.final).toBe(20.0)
+    expect(noMic.final).toBe(23.5)
+    const both = computeBreakdown(
+      {
+        ...base,
+        violations: [
+          { id: 'v1', typeId: 'costume', intentional: false, appliedBy: 'Host' },
+          { id: 'v2', typeId: 'music', intentional: false, appliedBy: 'Host' },
+        ],
+      },
+      config,
+    )
+    expect(both.final).toBe(22.0)
+  })
+  it('supports a harsher intentional deduction when configured', () => {
+    const harsh = {
+      ...config,
+      violationTypes: [
+        { id: 'prop', kind: 'prop' as const, label: 'Prop', deduction: 1, intentionalDeduction: 3 },
+      ],
+    }
+    const b = computeBreakdown(
+      perf([8, 8, 8, 8, 8], {
+        violations: [{ id: 'v', typeId: 'prop', intentional: true, appliedBy: 'Host' }],
+      }),
+      harsh,
+    )
+    expect(b.final).toBe(21.0)
   })
   it('no-show scores null', () => {
     expect(computeBreakdown(perf([], { status: 'no-show', scores: {} }), config).final).toBeNull()
@@ -152,5 +200,66 @@ describe('rankRound', () => {
     )
     expect(r[1].participantId).toBe('a')
     expect(r[1].advancing).toBe(false)
+  })
+})
+
+describe('cumulativeStandings (team mode)', () => {
+  it('sums finals across rounds and ranks by total', () => {
+    const r1 = makeRound({ a: perf([8, 8, 8, 8, 8]), b: perf([9, 9, 9, 9, 9]) }, 2, { id: 'r1' })
+    const r2 = makeRound({ a: perf([10, 10, 10, 10, 10]), b: perf([7, 7, 7, 7, 7]) }, 2, { id: 'r2' })
+    const s = cumulativeStandings([r1, r2], config)
+    expect(s[0].participantId).toBe('a') // 24 + 30 = 54
+    expect(s[0].total).toBe(54)
+    expect(s[1].total).toBe(48)
+    expect(s[0].tiedForFirst).toBe(false)
+  })
+  it('excludes tie-breaker rounds from totals and flags ties for first', () => {
+    const r1 = makeRound({ a: perf([8, 8, 8, 8, 8]), b: perf([8, 8, 8, 8, 8]) }, 2, { id: 'r1' })
+    const tb = makeRound({ a: perf([9, 9, 9, 9, 9]), b: perf([7, 7, 7, 7, 7]) }, 2, {
+      id: 'tb',
+      isTiebreaker: true,
+    })
+    const s = cumulativeStandings([r1, tb], config)
+    expect(s[0].total).toBe(24)
+    expect(s[1].total).toBe(24)
+    expect(s.every((e) => e.tiedForFirst)).toBe(true)
+  })
+})
+
+describe('parseClock', () => {
+  it('parses m:ss and plain seconds', () => {
+    expect(parseClock('3:13')).toBe(193)
+    expect(parseClock('193')).toBe(193)
+    expect(parseClock('193.4')).toBe(193)
+    expect(parseClock('')).toBeNull()
+    expect(parseClock('abc')).toBeNull()
+    expect(parseClock('3:75')).toBeNull()
+  })
+})
+
+describe('migrate', () => {
+  it('upgrades v1 dropHighLow and the old prop-only violation list', () => {
+    const old = {
+      config: {
+        name: 'Old Night',
+        judgeCount: 5,
+        dropHighLow: false,
+        minJudgesToDrop: 5,
+        timeRules: defaultConfig().timeRules,
+        violationTypes: [
+          { id: 'prop', kind: 'prop', label: 'Prop / staging', deduction: 2, intentionalDeduction: 4 },
+        ],
+        tieBreak: { useRawSum: true, advanceBothOnTie: true },
+      },
+      participants: [],
+      rounds: [],
+      activeRoundId: null,
+    }
+    const e = migrate(old)
+    expect(e.config.dropHigh).toBe(false)
+    expect(e.config.dropLow).toBe(false)
+    expect(e.config.mode).toBe('individual')
+    expect(e.config.violationTypes.map((v) => v.id)).toEqual(['prop', 'costume', 'music', 'access'])
+    expect(e.timer.startedAt).toBeNull()
   })
 })

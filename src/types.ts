@@ -1,4 +1,4 @@
-export type ViolationKind = 'time' | 'prop' | 'custom'
+export type ViolationKind = 'time' | 'prop' | 'costume' | 'music' | 'access' | 'custom'
 
 export interface ViolationType {
   id: string
@@ -33,10 +33,15 @@ export interface TieBreakConfig {
   advanceBothOnTie: boolean
 }
 
+/** 'individual' ranks each round and advances a cutoff; 'team' sums finals across all rotations */
+export type EventMode = 'individual' | 'team'
+
 export interface EventConfig {
   name: string
+  mode: EventMode
   judgeCount: number
-  dropHighLow: boolean
+  dropHigh: boolean
+  dropLow: boolean
   minJudgesToDrop: number
   timeRules: TimeRules
   violationTypes: ViolationType[]
@@ -73,6 +78,17 @@ export interface Round {
   status: RoundStatus
   performances: Record<string, Performance>
   currentIndex: number
+  /** extra round to settle a tie; excluded from team cumulative totals */
+  isTiebreaker?: boolean
+}
+
+/** Timer lives in the store so it survives tab switches and reloads. */
+export interface TimerState {
+  roundId: string | null
+  participantId: string | null
+  /** epoch ms while running, null while stopped */
+  startedAt: number | null
+  accumulatedSec: number
 }
 
 export interface SlamEvent {
@@ -80,4 +96,5 @@ export interface SlamEvent {
   participants: Participant[]
   rounds: Round[]
   activeRoundId: string | null
+  timer: TimerState
 }
