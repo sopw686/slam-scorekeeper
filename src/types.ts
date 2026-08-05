@@ -36,6 +36,8 @@ export interface TieBreakConfig {
 /** 'individual' ranks each round and advances a cutoff; 'team' sums finals across all rotations */
 export type EventMode = 'individual' | 'team'
 
+export type AudienceBg = 'classic' | 'aurora' | 'ember' | 'tidal' | 'violet' | 'meadow'
+
 export interface EventConfig {
   name: string
   mode: EventMode
@@ -46,6 +48,7 @@ export interface EventConfig {
   timeRules: TimeRules
   violationTypes: ViolationType[]
   tieBreak: TieBreakConfig
+  audienceBg: AudienceBg
 }
 
 export interface Participant {

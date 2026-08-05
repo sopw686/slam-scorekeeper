@@ -37,6 +37,7 @@ export function defaultConfig(): EventConfig {
     },
     violationTypes: defaultViolationTypes,
     tieBreak: { useRawSum: true, advanceBothOnTie: true },
+    audienceBg: 'classic',
   }
 }
 
@@ -82,6 +83,7 @@ export type Action =
   | { type: 'remove-participant'; id: string }
   | { type: 'rename-participant'; id: string; name: string }
   | { type: 'add-round'; name: string; participantIds: string[]; advanceCount: number; isTiebreaker?: boolean }
+  | { type: 'build-rotations'; rotations: { name: string; participantIds: string[] }[] }
   | { type: 'update-round'; roundId: string; patch: Partial<Pick<Round, 'name' | 'advanceCount' | 'readingOrder'>> }
   | { type: 'delete-round'; roundId: string }
   | { type: 'set-active-round'; roundId: string | null }
@@ -170,6 +172,30 @@ export function reducer(state: SlamEvent, action: Action): SlamEvent {
         ...state,
         rounds: [...state.rounds, round],
         activeRoundId: state.activeRoundId ?? round.id,
+      }
+    }
+    case 'build-rotations': {
+      // replace every not-yet-started round with the given set, atomically —
+      // safe to dispatch twice (e.g. StrictMode double effects)
+      const kept = state.rounds.filter((r) => r.status !== 'setup')
+      const rounds = [
+        ...kept,
+        ...action.rotations.map((rot, i) => ({
+          id: uid('round'),
+          name: rot.name,
+          order: kept.length + i,
+          readingOrder: rot.participantIds,
+          advanceCount: rot.participantIds.length,
+          status: 'setup' as const,
+          performances: freshPerformances(rot.participantIds),
+          currentIndex: 0,
+        })),
+      ]
+      const activeStillExists = rounds.some((r) => r.id === state.activeRoundId)
+      return {
+        ...state,
+        rounds,
+        activeRoundId: activeStillExists ? state.activeRoundId : (rounds[0]?.id ?? null),
       }
     }
     case 'update-round':

@@ -1,7 +1,16 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { useStore, uid } from '../store'
 import { fmtClock } from '../engine'
-import type { EventMode, ViolationType } from '../types'
+import type { AudienceBg, EventMode, ViolationType } from '../types'
+
+export const AUDIENCE_BGS: { id: AudienceBg; label: string }[] = [
+  { id: 'classic', label: 'Classic — warm spotlight' },
+  { id: 'aurora', label: 'Aurora — drifting northern lights' },
+  { id: 'ember', label: 'Ember — smoldering reds' },
+  { id: 'tidal', label: 'Tidal — deep ocean blues' },
+  { id: 'violet', label: 'Violet — electric haze' },
+  { id: 'meadow', label: 'Meadow — soft greens' },
+]
 
 function shuffle<T>(arr: T[]): T[] {
   const a = [...arr]
@@ -38,6 +47,7 @@ export function EventSetup() {
   const addPoet = () => {
     const name = newPoet.trim()
     if (!name) return
+    if (team && participants.length >= 4) return
     dispatch({ type: 'add-participant', name })
     setNewPoet('')
   }
@@ -58,15 +68,20 @@ export function EventSetup() {
 
   const addRotations = () => {
     const ids = shuffle(participants.map((p) => p.id))
-    for (const rot of TEAM_ROTATIONS) {
-      dispatch({
-        type: 'add-round',
+    dispatch({
+      type: 'build-rotations',
+      rotations: TEAM_ROTATIONS.map((rot) => ({
         name: rot.name,
         participantIds: rot.order.map((i) => ids[i]),
-        advanceCount: ids.length,
-      })
-    }
+      })),
+    })
   }
+
+  // a 4x4 team bout always has the same shape — build it as soon as 4 teams exist
+  useEffect(() => {
+    if (team && participants.length === 4 && rounds.length === 0) addRotations()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [team, participants.length, rounds.length])
 
   const updateViolation = (id: string, patch: Partial<ViolationType>) =>
     setConfig({
@@ -115,7 +130,7 @@ export function EventSetup() {
         </div>
         <p className="hint" style={{ margin: '0.6rem 0 0' }}>
           {team
-            ? 'Team bout: every team performs in every rotation, finals are the summed scores across all rotations, highest cumulative total wins. Tie-breaker rounds settle placement but never add to totals.'
+            ? 'Team bout (4x4): exactly 4 teams, 4 rotations. Every team performs once per rotation, the rotation order rotates automatically (ABCD · CADB · DCBA · BADC), and the highest summed total across all 4 rotations wins. Add your 4 teams below — the rotations build themselves.'
             : 'Individual slam: each round is ranked on its own and the top N advance to the next round.'}
         </p>
       </div>
@@ -331,19 +346,21 @@ export function EventSetup() {
 
         <div className="card">
           <h3>
-            Roster · {participants.length} {noun}
-            {participants.length === 1 ? '' : 's'}
+            {team
+              ? `Teams · ${participants.length} of 4`
+              : `Roster · ${participants.length} poet${participants.length === 1 ? '' : 's'}`}
           </h3>
           <div className="row" style={{ marginBottom: '0.8rem' }}>
             <input
               type="text"
-              placeholder={team ? 'Team name' : 'Poet name'}
+              placeholder={team ? (participants.length >= 4 ? 'Bout is full (4 teams)' : 'Team name') : 'Poet name'}
               style={{ flex: 1 }}
+              disabled={team && participants.length >= 4}
               value={newPoet}
               onChange={(e) => setNewPoet(e.target.value)}
               onKeyDown={(e) => e.key === 'Enter' && addPoet()}
             />
-            <button className="btn" onClick={addPoet}>
+            <button className="btn" disabled={team && participants.length >= 4} onClick={addPoet}>
               Add
             </button>
           </div>
@@ -374,7 +391,9 @@ export function EventSetup() {
           <h3>{team ? 'Rotations' : 'Rounds'}</h3>
           {rounds.length === 0 && (
             <p className="hint">
-              No {team ? 'rotations' : 'rounds'} yet. Add the roster first, then create one.
+              {team
+                ? 'The 4 rotations appear automatically once all 4 teams are added.'
+                : 'No rounds yet. Add the roster first, then create one.'}
             </p>
           )}
           <ul className="roster">
@@ -427,14 +446,14 @@ export function EventSetup() {
               </li>
             ))}
           </ul>
-          <div className="row" style={{ marginTop: '0.8rem' }}>
-            <input
-              type="text"
-              style={{ flex: 1, minWidth: '8rem' }}
-              value={newRoundName}
-              onChange={(e) => setNewRoundName(e.target.value)}
-            />
-            {!team && (
+          {!team && (
+            <div className="row" style={{ marginTop: '0.8rem' }}>
+              <input
+                type="text"
+                style={{ flex: 1, minWidth: '8rem' }}
+                value={newRoundName}
+                onChange={(e) => setNewRoundName(e.target.value)}
+              />
               <label className="lbl row" style={{ marginBottom: 0, gap: '0.4rem' }}>
                 top
                 <input
@@ -450,29 +469,52 @@ export function EventSetup() {
                 />
                 advance
               </label>
-            )}
-            <button className="btn ghost" disabled={participants.length === 0} onClick={() => addRound('roster')}>
-              Roster order
-            </button>
-            <button className="btn" disabled={participants.length === 0} onClick={() => addRound('random')}>
-              Random draw
-            </button>
-          </div>
+              <button className="btn ghost" disabled={participants.length === 0} onClick={() => addRound('roster')}>
+                Roster order
+              </button>
+              <button className="btn" disabled={participants.length === 0} onClick={() => addRound('random')}>
+                Random draw
+              </button>
+            </div>
+          )}
           {team && (
             <div className="row" style={{ marginTop: '0.8rem' }}>
               <button
-                className="btn"
+                className="btn ghost"
                 disabled={participants.length !== 4}
-                title={participants.length !== 4 ? 'Needs exactly 4 teams' : undefined}
+                title={participants.length !== 4 ? 'Needs exactly 4 teams' : 'Clears un-started rotations and redraws who is A, B, C, D'}
                 onClick={addRotations}
               >
-                Add all 4 rotations (ABCD · CADB · DCBA · BADC)
+                Redraw the rotations
               </button>
             </div>
           )}
           <p className="hint" style={{ margin: '0.6rem 0 0' }}>
-            Reading order can be reordered any time from Round Control.
+            {team
+              ? 'Drag rows on the Score sheet to adjust an order on the night.'
+              : 'Reading order can be dragged around any time on the Score sheet.'}
           </p>
+        </div>
+
+        <div className="card">
+          <h3>Audience screen</h3>
+          <p className="hint">
+            The Audience screen ↗ opens in its own window for the projector and follows this one
+            live. Pick its background art here (or from the screen itself).
+          </p>
+          <label className="field">
+            <span className="lbl">Background</span>
+            <select
+              value={config.audienceBg}
+              onChange={(e) => setConfig({ audienceBg: e.target.value as AudienceBg })}
+            >
+              {AUDIENCE_BGS.map((b) => (
+                <option key={b.id} value={b.id}>
+                  {b.label}
+                </option>
+              ))}
+            </select>
+          </label>
         </div>
       </div>
 

@@ -1,20 +1,18 @@
 import { useEffect, useState } from 'react'
 import { useStore } from './store'
 import { EventSetup } from './components/EventSetup'
-import { RoundControl } from './components/RoundControl'
-import { JudgeEntry } from './components/JudgeEntry'
+import { LiveRound } from './components/LiveRound'
 import { RoundResults } from './components/RoundResults'
 import { AudienceDisplay } from './components/AudienceDisplay'
 import { FloatingTimer } from './components/FloatingTimer'
 
-type View = 'setup' | 'round' | 'judges' | 'results' | 'audience'
+type View = 'setup' | 'live' | 'results' | 'audience'
 
 const TABS: { id: View; label: string }[] = [
-  { id: 'setup', label: 'Event Setup' },
-  { id: 'round', label: 'Round Control' },
-  { id: 'judges', label: 'Judge Entry' },
+  { id: 'setup', label: 'Setup' },
+  { id: 'live', label: 'Score sheet' },
   { id: 'results', label: 'Results' },
-  { id: 'audience', label: 'Audience' },
+  { id: 'audience', label: 'Audience screen' },
 ]
 
 function viewFromHash(): View {
@@ -38,7 +36,7 @@ export default function App() {
   }
 
   if (view === 'audience') {
-    return <AudienceDisplay onClose={() => nav('round')} />
+    return <AudienceDisplay onClose={() => nav('live')} />
   }
 
   return (
@@ -70,11 +68,10 @@ export default function App() {
       </nav>
       <main>
         {view === 'setup' && <EventSetup />}
-        {view === 'round' && <RoundControl goToJudges={() => nav('judges')} />}
-        {view === 'judges' && <JudgeEntry />}
+        {view === 'live' && <LiveRound />}
         {view === 'results' && <RoundResults />}
       </main>
-      {view !== 'round' && <FloatingTimer />}
+      {view !== 'live' && <FloatingTimer />}
     </div>
   )
 }

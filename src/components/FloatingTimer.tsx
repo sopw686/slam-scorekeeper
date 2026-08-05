@@ -1,6 +1,6 @@
 import { useStore } from '../store'
 import { fmtClock, timePenalty, timerElapsed } from '../engine'
-import { useTimerNow } from './RoundControl'
+import { useTimerNow } from './LiveRound'
 
 /**
  * Always-visible corner timer so the clock survives tab toggles. Start/stop

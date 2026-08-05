@@ -1,22 +1,56 @@
 import { useStore } from '../store'
 import { rankRound, cumulativeStandings, computeBreakdown, fmtScore } from '../engine'
+import { AUDIENCE_BGS } from './EventSetup'
+import type { AudienceBg, SlamEvent } from '../types'
+import type { ReactNode } from 'react'
 
 /**
  * Projector view. Open in a second window (it follows the host window live via
  * localStorage) or toggle in place. Shows the current poet, their revealed
  * score once posted, and standings when the round closes.
  */
+function Shell({ state, onClose, children }: { state: SlamEvent; onClose?: () => void; children: ReactNode }) {
+  const { dispatch } = useStore()
+  return (
+    <div className={`audience bg-${state.config.audienceBg}`}>
+      <div className="bg-art" aria-hidden="true">
+        <span className="blob b1" />
+        <span className="blob b2" />
+        <span className="blob b3" />
+      </div>
+      {onClose && <CloseBtn onClose={onClose} />}
+      <select
+        className="bg-picker"
+        title="Background art"
+        value={state.config.audienceBg}
+        onChange={(e) =>
+          dispatch({
+            type: 'set-config',
+            config: { ...state.config, audienceBg: e.target.value as AudienceBg },
+          })
+        }
+      >
+        {AUDIENCE_BGS.map((b) => (
+          <option key={b.id} value={b.id}>
+            {b.label}
+          </option>
+        ))}
+      </select>
+      <div className="audience-content">{children}</div>
+    </div>
+  )
+}
+
 export function AudienceDisplay({ onClose }: { onClose?: () => void }) {
   const { state } = useStore()
   const round = state.rounds.find((r) => r.id === state.activeRoundId)
 
   if (!round) {
     return (
-      <div className="audience">
-        {onClose && <CloseBtn onClose={onClose} />}
+      <Shell state={state} onClose={onClose}>
         <span className="kicker">{state.config.name}</span>
         <p className="poet-name">Slam Night</p>
-      </div>
+      </Shell>
     )
   }
 
@@ -25,8 +59,7 @@ export function AudienceDisplay({ onClose }: { onClose?: () => void }) {
     if (team) {
       const standings = cumulativeStandings(state.rounds, state.config)
       return (
-        <div className="audience">
-          {onClose && <CloseBtn onClose={onClose} />}
+        <Shell state={state} onClose={onClose}>
           <span className="kicker">
             {state.config.name} · after {round.name} · Team standings
           </span>
@@ -45,13 +78,12 @@ export function AudienceDisplay({ onClose }: { onClose?: () => void }) {
               })}
             </tbody>
           </table>
-        </div>
+        </Shell>
       )
     }
     const ranked = rankRound(round, state.config)
     return (
-      <div className="audience">
-        {onClose && <CloseBtn onClose={onClose} />}
+      <Shell state={state} onClose={onClose}>
         <span className="kicker">
           {state.config.name} · {round.name} · Final standings
         </span>
@@ -70,7 +102,7 @@ export function AudienceDisplay({ onClose }: { onClose?: () => void }) {
             })}
           </tbody>
         </table>
-      </div>
+      </Shell>
     )
   }
 
@@ -81,8 +113,7 @@ export function AudienceDisplay({ onClose }: { onClose?: () => void }) {
   const breakdown = perf && revealed ? computeBreakdown(perf, state.config) : null
 
   return (
-    <div className="audience">
-      {onClose && <CloseBtn onClose={onClose} />}
+    <Shell state={state} onClose={onClose}>
       <span className="kicker">
         {state.config.name} · {round.name}
       </span>
@@ -96,7 +127,7 @@ export function AudienceDisplay({ onClose }: { onClose?: () => void }) {
           {perf?.status === 'performing' ? 'on the mic' : perf?.status === 'scoring' ? 'judges deliberating' : 'up next'}
         </span>
       )}
-    </div>
+    </Shell>
   )
 }
 
