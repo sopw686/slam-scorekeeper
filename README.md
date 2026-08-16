@@ -4,7 +4,7 @@
 show, a live score sheet during it, and a projector screen the room can read — through to final
 standings and a CSV you can send out afterwards.
 
-It ships with NorthBeast/PSi conventions already set up (five judges, drop the high and the low,
+It ships with PSi conventions already set up (five judges, drop the high and the low,
 3:00 + 0:10 grace, −0.5 per 10 seconds over, prop/costume/music −1.0, no-mic −0.5) and lets you
 change every one of them. No backend, no accounts, no network — the whole event lives in your
 browser's local storage.
@@ -64,7 +64,7 @@ current settings.
 - Scores run 0.0–10.0 in 0.1 steps. The highest and/or lowest are dropped — independently
   configurable — once the panel meets the minimum size, and the rest are summed.
 - Time penalties apply automatically from the saved time: `ceil(over ÷ step) × penalty`, where
-  "over" starts after the limit *and* the full grace period. NorthBeast defaults make 3:13 cost
+  "over" starts after the limit *and* the full grace period. Defaults make 3:13 cost
   0.5 and 3:29 cost 1.0; set grace to 20 s for a finals stage.
 - Violations deduct per type. Types can carry a harsher intentional value, and an intentional prop
   violation can be set to rescore retroactively to two points below the lowest score in the round.
@@ -83,7 +83,7 @@ npm test
 
 Switch **Competition format** to *Team slam* and the roster becomes teams, rounds become
 rotations, and the winner is the highest cumulative total across all of them. Add four teams and
-the NorthBeast 4×4 bout builds itself — all four rotations, ordered ABCD · CADB · DCBA · BADC, one
+the 4×4 bout builds itself — all four rotations, ordered ABCD · CADB · DCBA · BADC, one
 button to redraw who is A. Next-rotation seeding offers the finals-stage high-to-low convention,
 and a tie for first can be settled with a tie-breaker round that never touches the cumulative
 totals.
